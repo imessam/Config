@@ -1,0 +1,22 @@
+site_name: Config
+site_description: Standalone C++20 and Python YAML/environment configuration loader
+repo_url: https://github.com/imessam/Config
+repo_name: imessam/Config
+
+theme:
+  name: material
+  features:
+    - content.code.copy
+
+plugins:
+  - search
+  - mkdocstrings:
+      handlers:
+        python:
+          paths: [python]
+
+nav:
+  - Home: index.md
+  - C++ API: cpp_api.md
+  - Python API: python_api.md
+  - Changelog: changes.md
