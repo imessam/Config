@@ -1,8 +1,34 @@
 #pragma once
 
+#include <cstdint>
+#include <expected>
 #include <map>
 #include <string>
+#include <string_view>
+#include <utility>
 #include <vector>
+
+/**
+ * @brief Error codes returned by BaseConfig and ConfigLoader operations.
+ */
+enum class ConfigError : std::uint8_t {
+  EmptyPath,
+  FileNotFound,
+  YamlParseError,
+  InvalidYamlRoot,
+  MissingRequiredKey,
+  UnknownBackend,
+  InvalidBackend
+};
+
+/**
+ * @brief Parsed configuration snapshot returned without mutating caller inputs.
+ */
+struct ParsedConfig {
+  int current_backend{0};
+  std::map<std::string, std::string> params;
+  std::map<std::string, std::string> extra_params;
+};
 
 /**
  * @struct BaseConfig
@@ -75,18 +101,26 @@ struct BaseConfig {
   /**
    * @brief Sets the current backend using its string representation.
    *
-   * If the string is not found in the `str_to_enum` map, the backend
-   * falls back to the `default_backend`.
-   *
-   * @param name The string name of the backend to set.
+   * Leaves `current_backend` unchanged and returns ConfigError::UnknownBackend
+   * if `name` is not registered in `str_to_enum`.
    */
-  void setBackend(const std::string &name) {
-    auto iter = str_to_enum.find(name);
-    if (iter != str_to_enum.end()) {
-      this->current_backend = iter->second;
-    } else {
-      this->current_backend = default_backend;
+  [[nodiscard]] auto setBackend(std::string_view name)
+      -> std::expected<void, ConfigError> {
+    auto iter = str_to_enum.find(std::string(name));
+    if (iter == str_to_enum.end()) {
+      return std::unexpected(ConfigError::UnknownBackend);
     }
+    this->current_backend = iter->second;
+    return {};
+  }
+
+  /**
+   * @brief Apply a parsed configuration snapshot onto this instance.
+   */
+  void applyParsed(ParsedConfig parsed) {
+    this->current_backend = parsed.current_backend;
+    this->params = std::move(parsed.params);
+    this->extra_params = std::move(parsed.extra_params);
   }
 
   /**

@@ -14,7 +14,7 @@ endif()
 include(GoogleTest)
 
 add_executable(test_config_loader test_config_loader.cpp)
-target_compile_features(test_config_loader PRIVATE cxx_std_20)
+target_compile_features(test_config_loader PRIVATE cxx_std_23)
 target_compile_definitions(test_config_loader PRIVATE
   "SOURCE_ROOT_CONFIG=\"${CMAKE_CURRENT_LIST_DIR}\""
 )

@@ -1,184 +1,218 @@
 #include "config_loader.h"
+
 #include <algorithm>
 #include <cctype>
 #include <cstdlib>
+#include <exception>
 #include <filesystem>
 #include <iostream>
 #include <sstream>
-#include <stdexcept>
+#include <string>
 
-auto ConfigLoader::extractBackendFromFileName(const std::string &yaml_path)
-    -> std::string {
-
-  std::cout << "ConfigLoader :: Extracting backend from file name: "
-            << yaml_path << "\n";
-
-  if (yaml_path.find("config_") == std::string::npos ||
-      yaml_path.find(".yaml") == std::string::npos) {
-    throw std::runtime_error("ConfigLoader :: Invalid YAML file name format");
+auto ConfigLoader::extractBackendFromFileName(std::string_view yaml_path)
+    -> std::expected<std::string, ConfigError> {
+  if (yaml_path.empty()) {
+    std::cerr << "ConfigLoader :: YAML path is empty\n";
+    return std::unexpected(ConfigError::EmptyPath);
   }
 
-  std::string filename = yaml_path.substr(yaml_path.find_last_of('/') + 1);
-  std::string filename_without_ext = filename.substr(0, filename.find('.'));
-  std::string backend_name =
-      filename_without_ext.substr(filename_without_ext.find('_') + 1);
-
-  std::cout << "ConfigLoader :: Backend name: " << backend_name << "\n";
-  return backend_name;
-}
-
-void ConfigLoader::loadFromYamlFile(BaseConfig &config,
-                                    const std::string &yaml_path) {
-
-  std::cout << "ConfigLoader :: Loading YAML file: " << yaml_path << "\n";
-
-  try {
-    YAML::Node node = YAML::LoadFile(yaml_path);
-    std::string backend_name;
-
-    if (node["backend"] && node["backend"].IsScalar()) {
-      backend_name = node["backend"].as<std::string>();
-      std::ranges::transform(
-          backend_name, backend_name.begin(),
-          [](unsigned char chr) -> char {
-            return static_cast<char>(std::tolower(chr));
-          });
-    } else {
-      backend_name = extractBackendFromFileName(yaml_path);
-    }
-
-    std::cout << "ConfigLoader :: Backend name: " << backend_name << "\n";
-    config.setBackend(backend_name);
-
-    _fromYaml(config, node);
-  } catch (const std::exception &e) {
-    std::cerr << "ConfigLoader :: Error loading YAML " << yaml_path << ": "
-              << e.what() << ". Using defaults." << "\n";
-  }
-}
-
-void ConfigLoader::load(BaseConfig &config, int explicit_backend) {
-
-  std::cout << "ConfigLoader :: Loading config for backend: "
-            << explicit_backend << "\n";
-
-  std::string config_dir = config.config_dir;
-
-  std::string backend_name = config.getBackendName(explicit_backend);
-  if (backend_name.empty()) {
-    std::cout << "ConfigLoader :: Backend name is empty, getting from env"
+  const std::filesystem::path file_path(yaml_path);
+  const std::string filename = file_path.filename().string();
+  if (!filename.starts_with(FILE_PREFIX) || !filename.ends_with(FILE_EXT)) {
+    std::cerr << "ConfigLoader :: Invalid YAML file name format: " << yaml_path
               << '\n';
-    backend_name =
-        _getEnv(config.backend_env_key, config.getDefaultBackendName());
-    std::cout << "ConfigLoader :: Backend name: " << backend_name << '\n';
+    return std::unexpected(ConfigError::InvalidBackend);
   }
 
-  std::string target_prefix = "config_" + backend_name;
-  std::string target_ext = ".yaml";
-  std::string yaml_path;
+  const auto prefix_len = std::string_view(FILE_PREFIX).size();
+  const auto ext_len = std::string_view(FILE_EXT).size();
+  if (filename.size() <= prefix_len + ext_len) {
+    std::cerr << "ConfigLoader :: Missing backend name in file: " << yaml_path
+              << '\n';
+    return std::unexpected(ConfigError::InvalidBackend);
+  }
 
+  const std::string backend_name =
+      filename.substr(prefix_len, filename.size() - prefix_len - ext_len);
+  return toLowerAscii(backend_name);
+}
+
+auto ConfigLoader::parseYamlFile(const BaseConfig &schema,
+                                 std::string_view yaml_path)
+    -> std::expected<ParsedConfig, ConfigError> {
+  if (yaml_path.empty()) {
+    std::cerr << "ConfigLoader :: YAML path is empty\n";
+    return std::unexpected(ConfigError::EmptyPath);
+  }
+
+  const std::filesystem::path path_obj(yaml_path);
+  if (!std::filesystem::exists(path_obj)) {
+    std::cerr << "ConfigLoader :: YAML file not found: " << yaml_path << '\n';
+    return std::unexpected(ConfigError::FileNotFound);
+  }
+
+  YAML::Node node;
   try {
-    if (std::filesystem::exists(config_dir)) {
-      for (const auto &entry :
-           std::filesystem::directory_iterator(config_dir)) {
-        if (entry.is_regular_file()) {
-          std::string filename = entry.path().filename().string();
+    node = YAML::LoadFile(std::string(yaml_path));
+  } catch (const std::exception &exc) {
+    std::cerr << "ConfigLoader :: Error parsing YAML " << yaml_path << ": "
+              << exc.what() << '\n';
+    return std::unexpected(ConfigError::YamlParseError);
+  }
+
+  if (!node.IsMap()) {
+    std::cerr << "ConfigLoader :: YAML root must be a mapping: " << yaml_path
+              << '\n';
+    return std::unexpected(ConfigError::InvalidYamlRoot);
+  }
+
+  std::string backend_name;
+  if (node[KEY_BACKEND] && node[KEY_BACKEND].IsScalar()) {
+    backend_name = toLowerAscii(node[KEY_BACKEND].as<std::string>());
+  } else {
+    auto extracted = extractBackendFromFileName(yaml_path);
+    if (!extracted) {
+      return std::unexpected(extracted.error());
+    }
+    backend_name = *extracted;
+  }
+
+  auto backend_iter = schema.str_to_enum.find(backend_name);
+  if (backend_iter == schema.str_to_enum.end()) {
+    std::cerr << "ConfigLoader :: Unknown backend '" << backend_name
+              << "' in " << yaml_path << '\n';
+    return std::unexpected(ConfigError::UnknownBackend);
+  }
+
+  return parseYamlNode(schema, node, backend_iter->second);
+}
+
+auto ConfigLoader::parse(const BaseConfig &schema, int explicit_backend)
+    -> std::expected<ParsedConfig, ConfigError> {
+  std::string backend_name = schema.getBackendName(explicit_backend);
+  if (backend_name.empty()) {
+    backend_name =
+        getEnv(schema.backend_env_key, schema.getDefaultBackendName());
+  }
+
+  auto backend_iter = schema.str_to_enum.find(backend_name);
+  if (backend_iter == schema.str_to_enum.end()) {
+    std::cerr << "ConfigLoader :: Unknown backend '" << backend_name << "'\n";
+    return std::unexpected(ConfigError::UnknownBackend);
+  }
+
+  const std::string target_filename =
+      std::string(FILE_PREFIX) + backend_name + FILE_EXT;
+  std::string yaml_path;
+  try {
+    if (std::filesystem::exists(schema.config_dir)) {
+      const std::filesystem::path exact_path =
+          std::filesystem::path(schema.config_dir) / target_filename;
+      if (std::filesystem::is_regular_file(exact_path)) {
+        yaml_path = exact_path.string();
+      } else {
+        const std::string target_prefix =
+            std::string(FILE_PREFIX) + backend_name;
+        for (const auto &entry :
+             std::filesystem::directory_iterator(schema.config_dir)) {
+          if (!entry.is_regular_file()) {
+            continue;
+          }
+          const std::string filename = entry.path().filename().string();
           if (filename.starts_with(target_prefix) &&
-              filename.size() >= target_ext.size() &&
-              filename.ends_with(target_ext)) {
+              filename.ends_with(FILE_EXT)) {
             yaml_path = entry.path().string();
             break;
           }
         }
       }
     }
-  } catch (const std::exception &e) {
-    std::cerr << "ConfigLoader :: Error scanning configs dir: " << e.what()
-              << '\n';
+  } catch (const std::exception &exc) {
+    std::cerr << "ConfigLoader :: Error scanning configs dir "
+              << schema.config_dir << ": " << exc.what() << '\n';
+    return std::unexpected(ConfigError::FileNotFound);
   }
 
   if (yaml_path.empty()) {
-    std::cerr << "ConfigLoader :: Could not find config file for backend "
-              << backend_name << " in " << config_dir << ". Using defaults."
-              << '\n';
-    config.setBackend(backend_name);
-    return;
+    std::cerr << "ConfigLoader :: Could not find config file for backend '"
+              << backend_name << "' in " << schema.config_dir << '\n';
+    return std::unexpected(ConfigError::FileNotFound);
   }
 
-  std::cout << "ConfigLoader :: Loading " << yaml_path << " for backend "
-            << backend_name << '\n';
-
-  loadFromYamlFile(config, yaml_path);
-  config.setBackend(backend_name);
+  auto parsed = parseYamlFile(schema, yaml_path);
+  if (!parsed) {
+    return std::unexpected(parsed.error());
+  }
+  parsed->current_backend = backend_iter->second;
+  return parsed;
 }
 
-void ConfigLoader::_fromYaml(BaseConfig &config, const YAML::Node &node) {
+auto ConfigLoader::parseYamlNode(const BaseConfig &schema,
+                                 const YAML::Node &node, int backend_id)
+    -> std::expected<ParsedConfig, ConfigError> {
+  ParsedConfig result;
+  result.current_backend = backend_id;
+  result.params = schema.params;
+  result.extra_params = schema.extra_params;
 
-  std::cout << "ConfigLoader :: Loading YAML from node" << '\n';
-
-  auto node_to_string = [](const YAML::Node &n) -> std::string {
-    if (n.IsScalar()) {
-      return n.as<std::string>();
+  for (const auto &req_key : schema.required_keys) {
+    if (!node[req_key]) {
+      std::cerr << "ConfigLoader :: required key '" << req_key
+                << "' is missing\n";
+      return std::unexpected(ConfigError::MissingRequiredKey);
     }
-    std::stringstream ss_node;
-    ss_node << n;
-    return ss_node.str();
-  };
-
-  for (const auto &key : config.required_keys) {
-    if (node[key]) {
-      config.params[key] = node_to_string(node[key]);
-    } else {
-      throw std::runtime_error("ConfigLoader :: required key '" + key +
-                               "' is missing");
-    }
+    result.params[req_key] = nodeToString(node[req_key]);
   }
 
-  for (auto &pair : config.params) {
-    bool is_required = false;
-    for (const auto &req_key : config.required_keys) {
-      if (req_key == pair.first) {
-        is_required = true;
-        break;
-      }
-    }
+  for (const auto &entry : schema.params) {
+    const bool is_required =
+        std::ranges::find(schema.required_keys, entry.first) !=
+        schema.required_keys.end();
     if (is_required) {
       continue;
     }
-    if (node[pair.first]) {
-      config.params[pair.first] = node_to_string(node[pair.first]);
+    if (node[entry.first]) {
+      result.params[entry.first] = nodeToString(node[entry.first]);
     }
   }
 
-  for (YAML::const_iterator it = node.begin(); it != node.end(); ++it) {
-    auto key = it->first.as<std::string>();
-    if (!config.params.contains(key) && key != "backend") {
-      config.extra_params[key] = node_to_string(it->second);
+  for (const auto &entry : node) {
+    const auto key = entry.first.as<std::string>();
+    if (!result.params.contains(key) && key != KEY_BACKEND) {
+      result.extra_params[key] = nodeToString(entry.second);
     }
   }
 
-  std::cout << "ConfigLoader :: YAML loaded successfully" << '\n';
+  return result;
 }
 
-auto ConfigLoader::_getEnv(const std::string &key,
-                           const std::string &default_value) -> std::string {
+auto ConfigLoader::nodeToString(const YAML::Node &node) -> std::string {
+  if (node.IsScalar()) {
+    return node.as<std::string>();
+  }
+  std::stringstream stream;
+  stream << node;
+  return stream.str();
+}
 
-  std::cout << "ConfigLoader :: Getting env var: " << key << '\n';
+auto ConfigLoader::toLowerAscii(std::string_view input) -> std::string {
+  std::string out(input);
+  std::ranges::transform(out, out.begin(), [](unsigned char chr) -> char {
+    return static_cast<char>(std::tolower(chr));
+  });
+  return out;
+}
 
+auto ConfigLoader::getEnv(std::string_view key, std::string_view default_value)
+    -> std::string {
   if (key.empty()) {
-    return default_value;
+    return std::string(default_value);
   }
-  const char *val = std::getenv(key.c_str()); // NOLINT(concurrency-mt-unsafe)
+  const std::string key_str(key);
+  const char *val =
+      std::getenv(key_str.c_str()); // NOLINT(concurrency-mt-unsafe)
   if (val == nullptr) {
-    return default_value;
+    return std::string(default_value);
   }
-
-  std::string env_val(val);
-  std::ranges::transform(env_val, env_val.begin(),
-                         [](unsigned char val_char) -> char {
-                           return static_cast<char>(std::tolower(val_char));
-                         });
-
-  std::cout << "ConfigLoader :: Env var: " << key << " = " << env_val << '\n';
-  return env_val;
+  return toLowerAscii(val);
 }

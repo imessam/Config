@@ -1,6 +1,6 @@
 # Config
 
-Standalone **C++20** and **Python** YAML + environment variable configuration loader (`BaseConfig`, `ConfigLoader`).
+Standalone **C++23** and **Python** YAML + environment variable configuration loader (`BaseConfig`, `ConfigLoader`, `ConfigError` with `std::expected` value-returning APIs).
 
 ## CMake Submodule Usage
 
