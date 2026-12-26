@@ -18,7 +18,7 @@ enum class ConfigError : std::uint8_t {
   InvalidYamlRoot,
   MissingRequiredKey,
   UnknownBackend,
-  InvalidBackend
+  InvalidBackend,
 };
 
 /**
@@ -38,6 +38,25 @@ struct ParsedConfig {
  * loading. This structure must be derived by specific module configurations.
  */
 struct BaseConfig {
+
+  /**
+   * @brief Virtual destructor to allow polymorphic destruction.
+   * Made pure virtual to ensure BaseConfig is an abstract class.
+   */
+  virtual ~BaseConfig() = 0;
+
+  /** @brief Defaulted copy constructor. */
+  BaseConfig(const BaseConfig &) = default;
+
+  /** @brief Defaulted copy assignment operator. */
+  auto operator=(const BaseConfig &) -> BaseConfig & = default;
+
+  /** @brief Defaulted move constructor. */
+  BaseConfig(BaseConfig &&) = default;
+
+  /** @brief Defaulted move assignment operator. */
+  auto operator=(BaseConfig &&) -> BaseConfig & = default;
+
   /** @brief The current backend identifier (enum value). */
   int current_backend = 0;
 
@@ -122,24 +141,6 @@ struct BaseConfig {
     this->params = std::move(parsed.params);
     this->extra_params = std::move(parsed.extra_params);
   }
-
-  /**
-   * @brief Virtual destructor to allow polymorphic destruction.
-   * Made pure virtual to ensure BaseConfig is an abstract class.
-   */
-  virtual ~BaseConfig() = 0;
-
-  /** @brief Defaulted copy constructor. */
-  BaseConfig(const BaseConfig &) = default;
-
-  /** @brief Defaulted copy assignment operator. */
-  auto operator=(const BaseConfig &) -> BaseConfig & = default;
-
-  /** @brief Defaulted move constructor. */
-  BaseConfig(BaseConfig &&) = default;
-
-  /** @brief Defaulted move assignment operator. */
-  auto operator=(BaseConfig &&) -> BaseConfig & = default;
 
 protected:
   /**

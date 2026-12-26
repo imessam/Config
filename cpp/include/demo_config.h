@@ -16,10 +16,14 @@ struct DemoConfig : public BaseConfig {
     this->current_backend = static_cast<int>(BACKEND::DUMMY1);
     this->config_dir = "configs";
 
-    this->str_to_enum = {{"dummy1", static_cast<int>(BACKEND::DUMMY1)},
-                         {"dummy2", static_cast<int>(BACKEND::DUMMY2)}};
-    this->enum_to_str = {{static_cast<int>(BACKEND::DUMMY1), "dummy1"},
-                         {static_cast<int>(BACKEND::DUMMY2), "dummy2"}};
+    this->str_to_enum = {
+        {"dummy1", static_cast<int>(BACKEND::DUMMY1)},
+        {"dummy2", static_cast<int>(BACKEND::DUMMY2)},
+    };
+    this->enum_to_str = {
+        {static_cast<int>(BACKEND::DUMMY1), "dummy1"},
+        {static_cast<int>(BACKEND::DUMMY2), "dummy2"},
+    };
 
     this->required_keys = {"model_path"};
     this->params = {{"confidence_threshold", "0.5"}, {"iou_threshold", "0.4"}};
